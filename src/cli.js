@@ -641,7 +641,7 @@ function searchObjectType(type) {
   return objectType;
 }
 
-function printSearchResults({ data, next_cursor: nextCursor }) {
+function printSearchResults({ data, next_cursor: nextCursor, total }) {
   if (data.length === 0) {
     console.log(chalk.gray("\nNothing found.\n"));
     return;
@@ -661,7 +661,9 @@ function printSearchResults({ data, next_cursor: nextCursor }) {
 
   const more = nextCursor ? `, more with --cursor ${nextCursor}` : "";
 
-  console.log(chalk.gray(`\n${data.length} result(s)${more}\n`));
+  const count = typeof total === "number" && total > data.length ? `${data.length} of ${total}` : `${data.length}`;
+
+  console.log(chalk.gray(`\n${count} result(s)${more}\n`));
 }
 
 function printDocumentTree(documents, level) {
