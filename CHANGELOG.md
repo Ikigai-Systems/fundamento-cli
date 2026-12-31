@@ -11,6 +11,30 @@
 > during this period, so these sections are dated rather than numbered, and only
 > user-visible changes are listed.
 
+## [0.7.0](https://github.com/Ikigai-Systems/fundamento-cli/compare/v0.6.0...v0.7.0) (2026-12-31)
+
+
+### ⚠ BREAKING CHANGES
+
+* needs a server that serves /api/v2. Replacing a document's content needs --sync-version (or --force), and search pages with --cursor instead of --offset.
+
+### Features
+
+* add attachments get and upload commands ([02653e9](https://github.com/Ikigai-Systems/fundamento-cli/commit/02653e90a4728810069d5bb5b01e3ed6d26ba5bc))
+* add tables list, get and rows commands ([02653e9](https://github.com/Ikigai-Systems/fundamento-cli/commit/02653e90a4728810069d5bb5b01e3ed6d26ba5bc))
+* add whoami and users commands ([02653e9](https://github.com/Ikigai-Systems/fundamento-cli/commit/02653e90a4728810069d5bb5b01e3ed6d26ba5bc))
+* guard document updates with --sync-version ([02653e9](https://github.com/Ikigai-Systems/fundamento-cli/commit/02653e90a4728810069d5bb5b01e3ed6d26ba5bc))
+* keep block comments across edits with --block-ids ([02653e9](https://github.com/Ikigai-Systems/fundamento-cli/commit/02653e90a4728810069d5bb5b01e3ed6d26ba5bc))
+* list archived spaces with --archived ([02653e9](https://github.com/Ikigai-Systems/fundamento-cli/commit/02653e90a4728810069d5bb5b01e3ed6d26ba5bc))
+* read a document's latest saved version with --saved ([02653e9](https://github.com/Ikigai-Systems/fundamento-cli/commit/02653e90a4728810069d5bb5b01e3ed6d26ba5bc))
+* use the Fundamento REST API v2 ([#52](https://github.com/Ikigai-Systems/fundamento-cli/issues/52)) ([02653e9](https://github.com/Ikigai-Systems/fundamento-cli/commit/02653e90a4728810069d5bb5b01e3ed6d26ba5bc))
+
+
+### Bug Fixes
+
+* accept ids that start with a dash ([#53](https://github.com/Ikigai-Systems/fundamento-cli/issues/53)) ([cbd5f42](https://github.com/Ikigai-Systems/fundamento-cli/commit/cbd5f42974be0abed7cea4eb808529213193bb60))
+* stop dropping files with unrecognised extensions ([02653e9](https://github.com/Ikigai-Systems/fundamento-cli/commit/02653e90a4728810069d5bb5b01e3ed6d26ba5bc))
+
 ## [0.6.0](https://github.com/Ikigai-Systems/fundamento-cli/compare/v0.5.0...v0.6.0) (2026-11-01)
 
 
