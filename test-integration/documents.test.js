@@ -50,10 +50,12 @@ describe("documents", () => {
     const markdown = "# Markdown Test\n\nSome content here.";
 
     const created = await client.createDocument(testSpaceId, { title, markdown });
-    const content = await client.getDocument(created.id, "markdown");
+    const read = await client.getDocument(created.id, "markdown");
+    const { syncVersion } = read;
 
-    assert(typeof content === "string", "markdown response should be a string");
-    assert(content.includes("Markdown Test"), "should contain the heading");
+    assert(typeof read.markdown === "string", "markdown response should be a string");
+    assert(read.markdown.includes("Markdown Test"), "should contain the heading");
+    assert(Number.isInteger(syncVersion), "the creator reads live content, which has a sync_version");
   });
 
   it("gets a document as json", async () => {
@@ -65,7 +67,9 @@ describe("documents", () => {
 
     assert(typeof doc.id === "string", "should have string id");
     assert.strictEqual(doc.title, title);
-    assert(Array.isArray(doc.content), "should have content blocks array");
+    assert.strictEqual(doc.source, "live");
+    assert(Number.isInteger(doc.sync_version), "live content has a sync_version");
+    assert.strictEqual(typeof doc.content.body, "string", "content is markdown by default");
   });
 
   it("updates a document", async () => {
@@ -75,16 +79,91 @@ describe("documents", () => {
       markdown: "# Original\n\nOriginal content."
     });
 
+    const { syncVersion } = await client.getDocument(created.id, "markdown");
     const updated = await client.updateDocument(created.id, {
-      markdown: "# Updated\n\nNew content."
+      markdown: "# Updated\n\nNew content.",
+      syncVersion
     });
 
     assert.strictEqual(updated.id, created.id);
     assert.strictEqual(updated.title, title);
+    assert(updated.sync_version > syncVersion, "an update moves the sync_version");
 
     // Verify the content actually changed
-    const content = await client.getDocument(created.id, "markdown");
-    assert(content.includes("Updated"), "content should be updated");
+    const { markdown } = await client.getDocument(created.id, "markdown");
+    assert(markdown.includes("Updated"), "content should be updated");
+  });
+
+  it("refuses to replace content with a stale sync_version, and names the current one", async () => {
+    const created = await client.createDocument(testSpaceId, {
+      title: uniqueName("doc-stale"),
+      markdown: "# Original"
+    });
+    const { syncVersion } = await client.getDocument(created.id, "markdown");
+    await client.updateDocument(created.id, { markdown: "# Someone else's edit", syncVersion });
+
+    await assert.rejects(
+      client.updateDocument(created.id, { markdown: "# Mine", syncVersion }),
+      /API Error \(409\).*current sync_version: \d+/
+    );
+    const { markdown } = await client.getDocument(created.id, "markdown");
+    assert(markdown.includes("Someone else's edit"), "the stale write must not land");
+  });
+
+  it("requires a sync_version to replace the content", async () => {
+    const created = await client.createDocument(testSpaceId, {
+      title: uniqueName("doc-no-sync-version"),
+      markdown: "# Original"
+    });
+
+    await assert.rejects(client.updateDocument(created.id, { markdown: "# New" }), /API Error \(422\)/);
+  });
+
+  it("replaces the content from the CLI with --sync-version, and refuses without it", async () => {
+    const created = await client.createDocument(testSpaceId, {
+      title: uniqueName("cli-sync-version"),
+      markdown: "# Original"
+    });
+    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "funcli-")), "new.md");
+    fs.writeFileSync(file, "# From the CLI\n");
+
+    const refused = await runCli("documents", "update", created.id, file);
+    assert.notStrictEqual(refused.exitCode, 0);
+    assert(refused.stderr.includes("--sync-version"), "should say what is missing");
+
+    const { syncVersion } = await client.getDocument(created.id, "markdown");
+    const done = await runCli("documents", "update", created.id, file, "--sync-version", String(syncVersion));
+    assert.strictEqual(done.exitCode, 0, done.stderr);
+
+    const forced = await runCli("documents", "update", created.id, file, "--force");
+    assert.strictEqual(forced.exitCode, 0, forced.stderr);
+
+    const { markdown } = await client.getDocument(created.id, "markdown");
+    assert(markdown.includes("From the CLI"));
+  });
+
+  it("uploads an attachment and reads it back", async () => {
+    const created = await client.createDocument(testSpaceId, {
+      title: uniqueName("doc-attachment"),
+      markdown: "# With a file"
+    });
+    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "funcli-")), "notes.txt");
+    fs.writeFileSync(file, "attachment bytes");
+
+    const attachment = await client.uploadAttachment(created.id, file);
+    assert(attachment.embed.includes(`attachment:${attachment.id}`), "should give the embed Markdown");
+
+    const shown = await client.getAttachment(attachment.id);
+    assert.strictEqual(shown.name, "notes.txt");
+
+    const downloaded = path.join(path.dirname(file), "downloaded.txt");
+    await client.downloadAttachment(attachment.id, downloaded);
+    assert.strictEqual(fs.readFileSync(downloaded, "utf8"), "attachment bytes");
+
+    const { syncVersion } = await client.getDocument(created.id, "markdown");
+    await client.updateDocument(created.id, { markdown: `# With a file\n\n${attachment.embed}\n`, syncVersion });
+    const read = await client.getDocument(created.id, "json");
+    assert(read.attachments.some(a => a.id === attachment.id), "the document should list the attachment it embeds");
   });
 
   it("renames a document and sets its icon without touching its content", async () => {
@@ -100,8 +179,8 @@ describe("documents", () => {
 
     assert.strictEqual(renamed.title, title);
     assert.deepStrictEqual(renamed.icon, { type: "emoji", value: "❄️" });
-    const content = await client.getDocument(created.id, "markdown");
-    assert(content.includes("Content stays"), "content should be unchanged");
+    const { markdown } = await client.getDocument(created.id, "markdown");
+    assert(markdown.includes("Content stays"), "content should be unchanged");
   });
 
   // runCli leaves stdin open, so this also proves a rename doesn't wait on stdin.
@@ -130,7 +209,7 @@ describe("documents", () => {
 
     await assert.rejects(
       client.updateDocument(created.id, { icon: "fire" }),
-      /422.*single emoji/
+      /API Error \(422\)/
     );
   });
 
@@ -144,8 +223,8 @@ describe("documents", () => {
 
     const recolored = await client.updateDocument(created.id, { color: "indigo" });
     assert.strictEqual(recolored.color, "indigo");
-    const content = await client.getDocument(created.id, "markdown");
-    assert(content.includes("Content stays"), "content should be unchanged");
+    const { markdown } = await client.getDocument(created.id, "markdown");
+    assert(markdown.includes("Content stays"), "content should be unchanged");
 
     const { exitCode } = await runCli("documents", "update", created.id, "--no-label-color");
     assert.strictEqual(exitCode, 0);
@@ -160,7 +239,7 @@ describe("documents", () => {
 
     await assert.rejects(
       client.updateDocument(created.id, { color: "chartreuse" }),
-      /422/
+      /API Error \(422\)/
     );
   });
 
@@ -173,9 +252,9 @@ describe("documents", () => {
     });
 
     const plain = await client.getDocument(created.id, "markdown");
-    assert(!plain.startsWith("---"), "no frontmatter unless asked for");
+    assert(!plain.markdown.startsWith("---"), "no frontmatter unless asked for");
 
-    const exported = await client.getDocument(created.id, "markdown", { frontmatter: true });
+    const { markdown: exported } = await client.getDocument(created.id, "markdown", { frontmatter: true });
     assert(exported.includes("fundamento/color: crimson"), "should carry the color");
 
     const target = await client.createDocument(testSpaceId, {
@@ -189,7 +268,8 @@ describe("documents", () => {
       title: uniqueName("doc-frontmatter-update"),
       markdown: "# Before"
     });
-    const updated = await client.updateDocument(other.id, { markdown: exported });
+    const { syncVersion } = await client.getDocument(other.id, "markdown");
+    const updated = await client.updateDocument(other.id, { markdown: exported, syncVersion });
     assert.strictEqual(updated.color, "crimson");
     assert.deepStrictEqual(updated.icon, { type: "emoji", value: "🔥" });
   });
@@ -213,11 +293,11 @@ describe("documents", () => {
 
     // Verify hierarchy via space
     const space = await client.getSpace(testSpaceId);
-    const parentInTree = space.documents.find(d => d.npi === parent.id);
+    const parentInTree = space.documents.find(d => d.id === parent.id);
 
     if (parentInTree) {
       assert(
-        parentInTree.children && parentInTree.children.some(c => c.npi === child.id),
+        parentInTree.children && parentInTree.children.some(c => c.id === child.id),
         "child should appear under parent in hierarchy"
       );
     }
@@ -236,7 +316,7 @@ describe("documents", () => {
     assert.strictEqual(doc.title, title);
     assert.deepStrictEqual(doc.tags, ["#cli/frontmatter"]);
 
-    const content = await client.getDocument(id, "markdown");
-    assert(!content.includes("tags:"), "frontmatter should not end up in the document body");
+    const { markdown } = await client.getDocument(id, "markdown");
+    assert(!markdown.includes("tags:"), "frontmatter should not end up in the document body");
   });
 });

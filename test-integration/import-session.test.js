@@ -19,17 +19,11 @@ const FILE_CONTENTS = {
 };
 
 function buildManifestEntries() {
-  return Object.entries(FILE_CONTENTS).map(([relativePath, content]) => {
-    const ext = path.extname(relativePath).slice(1);
-    const isAttachment = ["png", "jpg", "jpeg", "gif", "webp", "svg", "pdf"].includes(ext);
-    return {
-      relative_path: relativePath,
-      checksum: md5Base64(content),
-      file_size: Buffer.byteLength(content),
-      format: isAttachment ? "image" : "markdown",
-      file_type: isAttachment ? "attachment" : "document"
-    };
-  });
+  return Object.entries(FILE_CONTENTS).map(([relativePath, content]) => ({
+    relative_path: relativePath,
+    checksum: md5Base64(content),
+    file_size: Buffer.byteLength(content)
+  }));
 }
 
 describe("batch import (ImportSessionManager)", () => {
@@ -76,8 +70,8 @@ describe("batch import (ImportSessionManager)", () => {
       assert.strictEqual(session.status, "pending");
     });
 
-    it("submits a manifest and receives presigned upload URLs", async () => {
-      fileEntries = await client.submitManifest(sessionId, buildManifestEntries());
+    it("registers the files and receives presigned upload URLs", async () => {
+      fileEntries = await client.registerFiles(sessionId, buildManifestEntries());
 
       assert.strictEqual(fileEntries.length, 4, "should return 4 file entries");
       for (const entry of fileEntries) {
@@ -111,7 +105,7 @@ describe("batch import (ImportSessionManager)", () => {
     });
 
     it("triggers processing and completes", async () => {
-      await client.triggerProcessing(sessionId);
+      await client.startProcessing(sessionId);
 
       // Poll until processing finishes (max 30 seconds)
       let session;
@@ -126,12 +120,11 @@ describe("batch import (ImportSessionManager)", () => {
       assert(session.processed_files > 0, "should have processed files");
     });
 
-    it("session status includes file details", async () => {
-      const session = await client.getImportSession(sessionId);
-      assert(session.files, "session should include files");
-      assert(session.files.length > 0, "should have file entries");
+    it("lists the files with their status", async () => {
+      const files = await client.listImportFiles(sessionId);
+      assert(files.length > 0, "should have file entries");
 
-      const completedFiles = session.files.filter(f => f.status === "completed");
+      const completedFiles = files.filter(f => f.status === "completed");
       assert(completedFiles.length > 0, "should have completed files");
     });
   });

@@ -33,9 +33,8 @@ describe("formulas", () => {
       assert.strictEqual(result.result, 2);
     });
 
-    it("returns error for invalid formula", async () => {
-      const result = await client.evalFormula("InvalidFunction((((");
-      assert(typeof result.error === "string", "should have error message");
+    it("rejects an invalid formula as a 422", async () => {
+      await assert.rejects(client.evalFormula("InvalidFunction(((("), /API Error \(422\)/);
     });
   });
 

@@ -153,6 +153,8 @@ funcli [options] [command]
 
 ## Commands
 
+This CLI talks to the Fundamento REST API v2 (`/api/v2`) only. Point it at a server that serves it; for an older server, use an earlier release of the CLI.
+
 ### Spaces
 
 #### List all spaces
@@ -242,8 +244,8 @@ Finds documents and tables by title substring (at least 2 characters), tags, spa
 - `--tag <tag>` - Only objects with this tag; all given tags must match (can be repeated)
 - `-s, --space <id>` - Only search in this space
 - `--updated-after <date>` / `--updated-before <date>` - ISO 8601 date or time
-- `-l, --limit <n>` - Results per page, up to 100 (default: 25)
-- `--offset <n>` - Results to skip, for paging
+- `-l, --limit <n>` - Results per page, up to 100 (default: 50)
+- `--cursor <cursor>` - Continue after the page that printed this cursor
 - `-j, --json` - Output as JSON, including a `mention` snippet per result that links to it from Markdown
 
 **Examples:**
@@ -252,6 +254,15 @@ funcli search roadmap
 funcli search roadmap --type document --tag "#status/wip"
 funcli search --updated-after 2026-10-01 --space z2zK66AaEF --json
 ```
+
+### Who am I, and who else is there
+
+```bash
+funcli whoami          # the user, organization, role and token scopes
+funcli users [query]   # people of the organization, by part of a name or email
+```
+
+Both take `--json`.
 
 ### Documents
 
@@ -284,10 +295,12 @@ API Documentation (ghi789)
 funcli documents get <document-id>
 ```
 
-Retrieves document content in Markdown format.
+Retrieves document content in Markdown format. Someone who can edit the document reads what the editor has right now; the `sync_version` of that content is printed on stderr, so the Markdown on stdout can still be piped as it is.
 
 **Options:**
 - `-f, --format <format>` - Output format: `markdown` (default) or `json`
+- `--saved` - Read the latest saved version instead of the editor's current content
+- `--block-ids` - End every block with its `^id` marker. Send the markers back in an update and the blocks keep their ids, and so their comments.
 - `--frontmatter` - With the markdown format, prefix the output with a YAML frontmatter block holding the title, tags, icon and color. `create` and `update` read the block back, so the file round-trips.
 
 **Example:**
@@ -416,6 +429,8 @@ Renames a document, changes its icon or color label, or replaces its content wit
 - `--no-icon` - Remove the icon
 - `--label-color <name>` - New color label (see the names under `create`)
 - `--no-label-color` - Remove the color label
+- `--sync-version <n>` - The `sync_version` that `documents get` printed. Replacing the content needs it, and is refused (409, naming the current one) if the document changed since.
+- `--force` - Replace the content without a `--sync-version`, over whatever is there now
 
 The option is `--label-color` rather than `--color` because the terminal color libraries treat `--color` and `--no-color` as switches for the CLI's own output.
 
@@ -493,7 +508,23 @@ funcli documents update abc123 updated-content.md
 - Tags from frontmatter replace existing tags
 - Does not change the document's hierarchy position
 
+### Attachments
+
+```bash
+funcli attachments get <id>                 # name, type, size, where it is, and the Markdown that embeds it
+funcli attachments get <id> --output out.pdf  # download it
+funcli attachments upload <document-id> <file>  # upload, and print the Markdown that embeds it
+```
+
+Paste the printed `![name](attachment:<id>)` line into the document's Markdown to show the file there.
+
 ### Tables
+
+```bash
+funcli tables list [--space <id>] [--name <name>]
+funcli tables get <table-id>      # columns
+funcli tables rows <table-id>     # rows as JSON, formulas evaluated (--raw for stored values)
+```
 
 #### Rename a table or change its icon or color
 
