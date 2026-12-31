@@ -1,6 +1,7 @@
 import { Command } from "commander";
 import chalk from "chalk";
 import { Config } from "./config.js";
+import { protectIds, restoreIds } from "./argv.js";
 import { FundamentoClient } from "./client.js";
 import { ImportSessionManager } from "./import_session.js";
 import { prepareMarkdownDocument } from "./markdown_document.js";
@@ -698,4 +699,6 @@ async function readStdin() {
   });
 }
 
-program.parse();
+program.hook("preAction", (thisCommand, actionCommand) => restoreIds(thisCommand, actionCommand));
+
+program.parse(protectIds(process.argv));
