@@ -45,7 +45,7 @@ describe("spaces", () => {
     // New space gets a home document automatically
     if (space.documents.length > 0) {
       const doc = space.documents[0];
-      assert(typeof doc.npi === "string", "nested doc should have npi field");
+      assert(typeof doc.id === "string", "nested doc should have an id");
       assert(typeof doc.title === "string", "nested doc should have title");
     }
   });

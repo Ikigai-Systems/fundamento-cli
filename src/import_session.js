@@ -7,33 +7,6 @@ import { URL } from "url";
 
 const SESSION_FILE = ".fundamento-session.json";
 const MAX_CONCURRENCY = 5;
-// The server has the final say on what each uploaded file is — see ImportFile.classify in
-// fundamento-cloud. These maps only decide what the CLI reports locally, and are kept
-// aligned with it. Note .doc is deliberately absent: Pandoc reads DOCX but not DOC, so a
-// .doc sent as a document can only ever fail.
-const DOCUMENT_FORMATS_BY_EXT = {
-  ".md": "markdown", ".markdown": "markdown", ".docx": "docx", ".odt": "odt"
-};
-
-const ATTACHMENT_FORMATS_BY_EXT = {
-  ".png": "image", ".jpg": "image", ".jpeg": "image", ".gif": "image",
-  ".webp": "image", ".svg": "image", ".bmp": "image", ".ico": "image",
-  ".tif": "image", ".tiff": "image", ".heic": "image",
-  ".pdf": "pdf",
-  ".mp4": "video", ".mov": "video", ".avi": "video", ".mkv": "video",
-  ".webm": "video", ".m4v": "video", ".wmv": "video", ".flv": "video"
-};
-
-// Mirrors ImportFile.classify on the server, which has the final say. Anything we cannot
-// convert into a document is an attachment, so an unrecognised extension is stored rather
-// than failed.
-export function classifyFile(extension) {
-  const documentFormat = DOCUMENT_FORMATS_BY_EXT[extension];
-  if (documentFormat) return { format: documentFormat, file_type: "document" };
-
-  return { format: ATTACHMENT_FORMATS_BY_EXT[extension] || "other", file_type: "attachment" };
-}
-
 const UPLOAD_ATTEMPTS = 3;
 // "socket hang up" surfaces as ECONNRESET.
 const RETRYABLE_ERRORS = new Set(["ECONNRESET", "ECONNREFUSED", "ETIMEDOUT", "EPIPE"]);
@@ -114,10 +87,10 @@ export class ImportSessionManager {
       console.log(`Session ID: ${sessionId}`);
     }
 
-    // Submit manifest
-    process.stdout.write("Submitting manifest... ");
+    // Register the files; the server decides what each one is and where it is uploaded
+    process.stdout.write("Registering files... ");
     const manifest = await this.#buildManifest(files);
-    const fileEntries = await this.client.submitManifest(sessionId, manifest);
+    const fileEntries = await this.client.registerFiles(sessionId, manifest);
 
     const toUpload = fileEntries.filter(f => f.direct_upload_url);
     const alreadyDone = fileEntries.length - toUpload.length;
@@ -128,7 +101,7 @@ export class ImportSessionManager {
     }
 
     // Trigger processing
-    await this.client.triggerProcessing(sessionId);
+    await this.client.startProcessing(sessionId);
     console.log("\nAll files uploaded. Processing started.");
     console.log(`Session ID: ${sessionId}  (run \`funcli import cancel ${sessionId}\` to cancel)`);
 
@@ -158,8 +131,7 @@ export class ImportSessionManager {
   }
 
   async log(sessionId, { failedOnly = false, json = false } = {}) {
-    const session = await this.client.getImportSession(sessionId);
-    let files = session.files || [];
+    let files = await this.client.listImportFiles(sessionId);
     if (failedOnly) files = files.filter(f => f.status === "failed");
 
     if (json) {
@@ -192,10 +164,7 @@ export class ImportSessionManager {
         // extensions, which silently dropped .csv, .txt, .xlsx, .pptx and .m4a from the
         // import — the user was never told their files had not arrived.
         const stat = fs.statSync(fullPath);
-        results.push({
-          fullPath, relativePath, size: stat.size,
-          ext: path.extname(entry.name).toLowerCase()
-        });
+        results.push({ fullPath, relativePath, size: stat.size });
       }
     }
     return results;
@@ -207,8 +176,7 @@ export class ImportSessionManager {
       return {
         relative_path: f.relativePath,
         checksum,
-        file_size: f.size,
-        ...classifyFile(f.ext)
+        file_size: f.size
       };
     }));
   }

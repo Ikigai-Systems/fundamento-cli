@@ -42,16 +42,14 @@ const spacesCommand = program
 spacesCommand
   .command("list")
   .description("List all available spaces")
-  .action(withClient(async (client) => {
-    const spaces = await client.listSpaces();
+  .option("--archived", "List the archived spaces instead")
+  .action(withClient(async (client, options) => {
+    const spaces = await client.listSpaces({ archived: options.archived });
 
     console.log(chalk.bold("\nAvailable Spaces:\n"));
 
     for (const space of spaces) {
       console.log(chalk.cyan(`${space.name}`) + chalk.gray(` (${space.id})`));
-      if (space.documents && space.documents.length > 0) {
-        console.log(chalk.gray(`  └─ ${space.documents.length} documents`));
-      }
     }
 
     console.log();
@@ -120,6 +118,39 @@ spacesCommand
   }));
 
 program
+  .command("whoami")
+  .description("Show who the token acts as, in which organization, and what it may do")
+  .option("-j, --json", "Output as JSON")
+  .action(withClient(async (client, options) => {
+    const me = await client.whoami();
+
+    if (options.json) {
+      console.log(JSON.stringify(me, null, 2));
+      return;
+    }
+
+    console.log(chalk.bold(`${me.user.first_name || ""} ${me.user.last_name || ""}`.trim() || me.user.email) + chalk.gray(` <${me.user.email}>`));
+    console.log(chalk.gray(`${me.organization.name}, ${me.role || "no role"}; token scopes: ${me.scopes.join(", ")}`));
+  }));
+
+program
+  .command("users [query]")
+  .description("Look up the people of the organization by part of a name or email")
+  .option("-j, --json", "Output as JSON")
+  .action(withClient(async (client, query, options) => {
+    const users = await client.listUsers({ query });
+
+    if (options.json) {
+      console.log(JSON.stringify(users, null, 2));
+      return;
+    }
+
+    for (const user of users) {
+      console.log(chalk.cyan(`${user.first_name || ""} ${user.last_name || ""}`.trim() || user.email) + chalk.gray(` <${user.email}> (${user.id})`));
+    }
+  }));
+
+program
   .command("search [query]")
   .description("Search documents and tables by title, tags, space and update time")
   .option("--type <type>", "Only documents or tables (document|table, can be repeated)", collect, [])
@@ -127,8 +158,8 @@ program
   .option("-s, --space <id>", "Only search in this space")
   .option("--updated-after <date>", "Only objects updated at or after this ISO 8601 date or time")
   .option("--updated-before <date>", "Only objects updated at or before this ISO 8601 date or time")
-  .option("-l, --limit <n>", "Results per page, up to 100 (default: 25)", parseInt)
-  .option("--offset <n>", "Results to skip, for paging", parseInt)
+  .option("-l, --limit <n>", "Results per page, up to 100 (default: 50)", parseInt)
+  .option("--cursor <cursor>", "Continue after the page that printed this cursor")
   .option("-j, --json", "Output as JSON")
   .action(withClient(async (client, query, options) => {
     const types = options.type.map(searchObjectType);
@@ -141,7 +172,7 @@ program
       updatedAfter: options.updatedAfter,
       updatedBefore: options.updatedBefore,
       limit: options.limit,
-      offset: options.offset
+      cursor: options.cursor
     });
 
     if (options.json) {
@@ -180,13 +211,22 @@ documentsCommand
   .description("Get a document")
   .option("-f, --format <format>", "Output format (markdown|json)", "markdown")
   .option("--frontmatter", "Prefix the markdown with a YAML frontmatter block (title, tags, icon, color); markdown format only")
+  .option("--block-ids", "End every block with its ^id marker, so edits keep the blocks' comments; markdown format only")
+  .option("--saved", "Read the latest saved version instead of what the editor has now")
   .action(withClient(async (client, id, options) => {
-    const document = await client.getDocument(id, options.format, { frontmatter: options.frontmatter });
+    const read = { frontmatter: options.frontmatter, blockIds: options.blockIds, source: options.saved ? "saved_version" : undefined };
 
     if (options.format === "json") {
-      console.log(JSON.stringify(document, null, 2));
-    } else {
-      console.log(document);
+      console.log(JSON.stringify(await client.getDocument(id, "json", read), null, 2));
+      return;
+    }
+
+    const { markdown, syncVersion } = await client.getDocument(id, "markdown", read);
+    console.log(markdown);
+
+    // On stderr, so the Markdown on stdout can be piped as it is.
+    if (syncVersion !== null) {
+      console.error(chalk.gray(`sync_version: ${syncVersion} (send it with --sync-version to replace the content)`));
     }
   }));
 
@@ -261,6 +301,8 @@ documentsCommand
   .option("--no-icon", "Remove the document's icon")
   .option("--label-color <name>", "New color label: crimson, orange, lime, teal, blue, indigo, magenta or slate")
   .option("--no-label-color", "Remove the document's color label")
+  .option("--sync-version <n>", "The sync_version `documents get` printed, which replacing the content must send; refused if the document changed since", parseInt)
+  .option("--force", "Replace the content over whatever is there now, without a --sync-version")
   .action(withClient(async (client, id, file, options) => {
     const title = options.title;
     const icon = iconOption(options);
@@ -275,20 +317,120 @@ documentsCommand
       content = await readStdin();
     }
 
+    // Replacing the content over edits the caller has not seen loses them, so it needs the
+    // version it was read at, or an explicit --force.
+    let syncVersion = options.syncVersion;
+    if (content !== undefined && syncVersion === undefined) {
+      if (!options.force) {
+        console.error(chalk.red("Error:"), "Replacing the content needs --sync-version <n> (from `funcli documents get`), or --force to replace whatever is there now");
+        process.exit(1);
+      }
+      syncVersion = (await client.getDocument(id, "json", { source: "live" })).sync_version;
+    }
+
     const document = await client.updateDocument(id, {
       title,
       icon,
       color,
-      markdown: content
+      markdown: content,
+      syncVersion
     });
 
     console.log(chalk.green("✓") + " Document updated successfully!");
     console.log(chalk.bold(withIcon(document, document.title)) + chalk.gray(` (${document.id})`) + withColor(document));
+    if (document.sync_version !== undefined) {
+      console.log(chalk.gray(`sync_version: ${document.sync_version}`));
+    }
+  }));
+
+const attachmentsCommand = program
+  .command("attachments")
+  .description("Look at, download and upload attachments");
+
+attachmentsCommand
+  .command("get <id>")
+  .description("Show an attachment, or download it with --output")
+  .option("-o, --output <path>", "Download the file to this path")
+  .option("-j, --json", "Output as JSON")
+  .action(withClient(async (client, id, options) => {
+    const attachment = await client.getAttachment(id);
+
+    if (options.output) {
+      await client.downloadAttachment(id, options.output);
+      console.log(chalk.green("✓") + ` Saved ${attachment.name} to ${options.output}`);
+    } else if (options.json) {
+      console.log(JSON.stringify(attachment, null, 2));
+    } else {
+      console.log(chalk.bold(attachment.name) + chalk.gray(` (${attachment.id})`));
+      console.log(chalk.gray(`${attachment.mime_type || "unknown type"}, ${attachment.size ?? "unknown"} bytes, in ${attachment.parent.type} ${attachment.parent.id}`));
+      console.log(chalk.gray(`Markdown: ${attachment.embed}`));
+    }
+  }));
+
+attachmentsCommand
+  .command("upload <document-id> <file>")
+  .description("Upload a file to a document, and print the Markdown that shows it there")
+  .action(withClient(async (client, documentId, file) => {
+    if (!fs.existsSync(file)) {
+      console.error(chalk.red("Error:"), `File not found: ${file}`);
+      process.exit(1);
+    }
+
+    const attachment = await client.uploadAttachment(documentId, file);
+
+    console.log(chalk.green("✓") + " Attachment uploaded!");
+    console.log(chalk.bold(attachment.name) + chalk.gray(` (${attachment.id})`));
+    console.log(attachment.embed);
   }));
 
 const tablesCommand = program
   .command("tables")
   .description("Manage tables");
+
+tablesCommand
+  .command("list")
+  .description("List tables")
+  .option("-s, --space <id>", "Only tables in this space")
+  .option("-n, --name <name>", "Only tables with exactly this name")
+  .option("-j, --json", "Output as JSON")
+  .action(withClient(async (client, options) => {
+    const tables = await client.listTables({ spaceId: options.space, name: options.name });
+
+    if (options.json) {
+      console.log(JSON.stringify(tables, null, 2));
+      return;
+    }
+
+    for (const table of tables) {
+      console.log(chalk.cyan(withIcon(table, table.name)) + chalk.gray(` (${table.id})`) + withColor(table));
+    }
+  }));
+
+tablesCommand
+  .command("get <id>")
+  .description("Show a table's columns")
+  .option("-j, --json", "Output as JSON")
+  .action(withClient(async (client, id, options) => {
+    const table = await client.getTable(id);
+
+    if (options.json) {
+      console.log(JSON.stringify(table, null, 2));
+      return;
+    }
+
+    console.log(chalk.bold(withIcon(table, table.name)) + chalk.gray(` (${table.id})`) + withColor(table));
+    for (const column of table.columns) {
+      console.log(`  ${column.name}` + chalk.gray(` (${column.id}, ${column.kind})`));
+    }
+  }));
+
+tablesCommand
+  .command("rows <id>")
+  .description("Print a table's rows as JSON, keyed by column id")
+  .option("--raw", "Stored values instead of evaluated formulas")
+  .action(withClient(async (client, id, options) => {
+    console.log(JSON.stringify(await client.listTableRows(id, { evaluate: !options.raw }), null, 2));
+  }));
 
 tablesCommand
   .command("update <id>")
@@ -337,9 +479,6 @@ formulasCommand
     const result = await client.evalFormula(formula, options.space);
     if (options.json) {
       console.log(JSON.stringify(result, null, 2));
-    } else if (result.error) {
-      console.error(chalk.red("Error:"), result.error);
-      process.exit(1);
     } else {
       console.log(result.result);
       if (result.commands?.length > 0) {
@@ -502,15 +641,15 @@ function searchObjectType(type) {
   return objectType;
 }
 
-function printSearchResults({ total, offset, objects }) {
-  if (objects.length === 0) {
+function printSearchResults({ data, next_cursor: nextCursor, total }) {
+  if (data.length === 0) {
     console.log(chalk.gray("\nNothing found.\n"));
     return;
   }
 
   console.log();
 
-  for (const object of objects) {
+  for (const object of data) {
     const tags = object.tags.length ? chalk.gray(` ${object.tags.join(" ")}`) : "";
 
     console.log(
@@ -520,18 +659,18 @@ function printSearchResults({ total, offset, objects }) {
     );
   }
 
-  const last = offset + objects.length;
-  const more = last < total ? `, use --offset ${last} for the next page` : "";
+  const more = nextCursor ? `, more with --cursor ${nextCursor}` : "";
 
-  console.log(chalk.gray(`\n${objects.length} of ${total} result(s)${more}\n`));
+  const count = typeof total === "number" && total > data.length ? `${data.length} of ${total}` : `${data.length}`;
+
+  console.log(chalk.gray(`\n${count} result(s)${more}\n`));
 }
 
 function printDocumentTree(documents, level) {
   const indent = "  ".repeat(level);
 
   for (const doc of documents) {
-    // Note: nested documents from spaces#show use `npi` as the field name
-    console.log(indent + chalk.cyan(withIcon(doc, doc.title)) + chalk.gray(` (${doc.npi})`) + withColor(doc));
+    console.log(indent + chalk.cyan(withIcon(doc, doc.title)) + chalk.gray(` (${doc.id})`) + withColor(doc));
 
     if (doc.children && doc.children.length > 0) {
       printDocumentTree(doc.children, level + 1);
